@@ -133,52 +133,13 @@ export async function generateDailyGreetingMessage({
       recentOpeningKeywords,
       timeOfDayGreeting,
     });
-    const payload = await generateGeminiContent({
+    const text = await generateCompleteGreeting({
       apiKey,
-      buildBody: (model) => JSON.stringify({
-        contents: [
-          {
-            parts: [{ text: prompt }],
-            role: "user",
-          },
-        ],
-        generationConfig: getGeminiGenerationConfig(model),
-      }),
-      maxRetriesPerModel: getGeminiMaxRetriesPerModel(),
       models,
-      retryDelayMs: getGeminiRetryDelayMs(),
+      prompt,
+      today,
+      location,
     });
-
-    const candidate = payload.candidates?.[0];
-    const finishReason = candidate?.finishReason;
-    const generatedText = candidate?.content?.parts
-      ?.map((part) => part.text ?? "")
-      .join("")
-      .trim();
-
-    if (!generatedText) {
-      throw new GeminiMessageGenerationError(
-        "Gemini API did not return message text.",
-        "Gemini APIからメッセージ本文が返されませんでした。",
-      );
-    }
-
-    const text = formatDailyGreetingForSend(generatedText, today);
-
-    if (finishReason && finishReason !== "STOP" && finishReason !== "MAX_TOKENS") {
-      throw new GeminiMessageGenerationError(
-        `Gemini API stopped before completing the message: ${finishReason}.`,
-        `Gemini APIが途中で停止しました: ${finishReason}`,
-      );
-    }
-
-    if (looksIncompleteDailyGreeting(text)) {
-      throw new GeminiMessageGenerationError(
-        "Gemini API returned an incomplete message.",
-        "Gemini APIから不完全なメッセージが返されました。",
-        { location, text },
-      );
-    }
 
     const conflict = findRecentGreetingConflict(text, recentOpeningExamples, recentOpeningKeywords);
 
@@ -208,6 +169,71 @@ export async function generateDailyGreetingMessage({
     location,
     text: appendDailyGreetingBirthFlower(lastRepeatedText ?? "", birthFlower, today),
   };
+}
+
+async function generateCompleteGreeting({
+  apiKey,
+  models,
+  prompt,
+  today,
+  location,
+}: {
+  apiKey: string;
+  models: string[];
+  prompt: string;
+  today: Date;
+  location: string;
+}): Promise<string> {
+  for (let attempt = 0; ; attempt += 1) {
+    const instruction = attempt === 0
+      ? prompt
+      : `${prompt}\n前回の本文は未完成でした。短めに書き直し、最後の文を句点で終えてください。`;
+    const payload = await generateGeminiContent({
+      apiKey,
+      buildBody: (model) => JSON.stringify({
+        contents: [{ parts: [{ text: instruction }], role: "user" }],
+        generationConfig: getGeminiGenerationConfig(model),
+      }),
+      maxRetriesPerModel: getGeminiMaxRetriesPerModel(),
+      models,
+      retryDelayMs: getGeminiRetryDelayMs(),
+    });
+
+    const candidate = payload.candidates?.[0];
+    const finishReason = candidate?.finishReason;
+    const generatedText = candidate?.content?.parts
+      ?.map((part) => part.text ?? "")
+      .join("")
+      .trim();
+
+    if (!generatedText) {
+      throw new GeminiMessageGenerationError(
+        "Gemini API did not return message text.",
+        "Gemini APIからメッセージ本文が返されませんでした。",
+      );
+    }
+
+    if (finishReason && finishReason !== "STOP" && finishReason !== "MAX_TOKENS") {
+      throw new GeminiMessageGenerationError(
+        `Gemini API stopped before completing the message: ${finishReason}.`,
+        `Gemini APIが途中で停止しました: ${finishReason}`,
+      );
+    }
+
+    const body = generatedText.replace(/[（(]\s*[0-9０-９]+\s*文字\s*[）)]$/u, "").trimEnd();
+    const text = formatDailyGreetingForSend(body, today);
+    if (!looksIncompleteDailyGreeting(text)) {
+      return text;
+    }
+
+    if (attempt === 1) {
+      throw new GeminiMessageGenerationError(
+        "Gemini API returned an incomplete message.",
+        "Gemini APIから不完全なメッセージが返されました。",
+        { location, text },
+      );
+    }
+  }
 }
 
 async function generateGeminiContent({
@@ -534,7 +560,7 @@ ${recentOpeningKeywordsSection}
 9. 文字数は「${characterCountRule}」の範囲内に収めてください。
 10. 漢字を多くせず、ひらがなを多めにして、専門用語は使わないでください。
 11. 天気予報や注意情報に基づき、具体的な行動アドバイスを必ず最後に入れてください。
-12. 解説や前置きは不要です。LINEの本文のみを出力してください。
+12. 解説や前置きは不要です。LINEの本文のみを出力してください。文字数は本文に記載せず、末尾にも付記しないでください。
 `.trim();
 }
 

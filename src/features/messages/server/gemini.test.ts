@@ -330,23 +330,44 @@ describe("generateDailyGreetingMessage", () => {
     );
   });
 
-  it("rejects an obviously incomplete Gemini response with a display summary", async () => {
+  function greetingResponse(text: string, finishReason = "STOP") {
+    return Response.json({ candidates: [{ content: { parts: [{ text }] }, finishReason }] });
+  }
+
+  it.each(["（97文字）", "\n( ９７ 文字 )"])("removes only the trailing count %s without retrying", async (suffix) => {
     process.env.GEMINI_API_KEY = "test-api-key";
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      Response.json({
-        candidates: [
-          {
-            content: {
-              parts: [{ text: "2026年6月7日、" }],
-            },
-            finishReason: "STOP",
-          },
-        ],
-      }),
-    );
+    const body = "今日は6月7日、日記（30文字）を書いてみませんか。無理なくお過ごしくださいね。";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(greetingResponse(body + suffix));
+
+    const result = await generateDailyGreetingMessage(TEST_GENERATION_OPTIONS);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.text).toContain(body + "\n\n今日の誕生花");
+    expect(String(fetchMock.mock.calls[0][1]?.body)).toContain("文字数は本文に記載せず");
+  });
+
+  it("regenerates once when the body is incomplete after removing the count", async () => {
+    process.env.GEMINI_API_KEY = "test-api-key";
+    const complete = "今日は6月7日、風が心地よいですね。ゆっくりお過ごしください。";
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(greetingResponse("今日は6月7日、風が心地よいですね。どうぞ無理なく（26文字）"))
+      .mockResolvedValueOnce(greetingResponse(complete + "（32文字）"));
+
+    const result = await generateDailyGreetingMessage(TEST_GENERATION_OPTIONS);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.text).toContain(complete + "\n\n今日の誕生花");
+  });
+
+  it.each(["STOP", "MAX_TOKENS"])("rejects a second incomplete response (%s)", async (reason) => {
+    process.env.GEMINI_API_KEY = "test-api-key";
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(greetingResponse("今日は、", reason))
+      .mockResolvedValueOnce(greetingResponse("2026年6月7日、", reason));
 
     const error = await captureGenerationError();
 
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(error).toEqual(expect.objectContaining({ message: "Gemini API returned an incomplete message." }));
     expect(summarizeDailyGreetingGenerationError(error)).toBe("Gemini APIから不完全なメッセージが返されました。");
     expect(getDailyGreetingGenerationPartialResult(error)).toEqual({
@@ -378,31 +399,6 @@ describe("generateDailyGreetingMessage", () => {
     expect(result.text).toBe(
       "お早うございます。\n今日は6月7日、穏やかな季節の一日です。\nどうぞ無理なくお過ごしください。\n\n今日の誕生花は宿根アマ、花言葉はご親切にありがとうです。\nhttps://www.i879.com/birth/flower/06/07/",
     );
-  });
-
-  it("rejects an incomplete MAX_TOKENS response with a display summary", async () => {
-    process.env.GEMINI_API_KEY = "test-api-key";
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      Response.json({
-        candidates: [
-          {
-            content: {
-              parts: [{ text: "2026年6月7日、" }],
-            },
-            finishReason: "MAX_TOKENS",
-          },
-        ],
-      }),
-    );
-
-    const error = await captureGenerationError();
-
-    expect(error).toEqual(expect.objectContaining({ message: "Gemini API returned an incomplete message." }));
-    expect(summarizeDailyGreetingGenerationError(error)).toBe("Gemini APIから不完全なメッセージが返されました。");
-    expect(getDailyGreetingGenerationPartialResult(error)).toEqual({
-      location: "名古屋市",
-      text: expect.stringMatching(/^(お早うございます。|こんにちは。|こんばんは。)\n2026年6月7日、$/),
-    });
   });
 
   it("rejects a Gemini response that stopped for a non-token reason with a display summary", async () => {
