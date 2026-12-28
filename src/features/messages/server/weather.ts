@@ -35,6 +35,7 @@ type JmaForecastResponse = JmaForecastEntry[];
 
 export type NagoyaWeatherContext = DailyCareWeatherSignals & {
   weatherInfo: string;
+  observedMinimum?: number | null;
 };
 
 export async function getNagoyaWeatherContext(
@@ -44,24 +45,29 @@ export async function getNagoyaWeatherContext(
   const externalCareSignalsPromise = externalCareSignalsEnabled
     ? getExternalCareSignals(today)
     : Promise.resolve<DailyCareWeatherSignals | null>(null);
-  const [jmaResult, wbgtResult, externalCareSignalsResult] = await Promise.allSettled([
+  const [jmaResult, wbgtResult, externalCareSignalsResult, observationResult] = await Promise.allSettled([
     fetchJmaForecastData(),
     fetchNagoyaWbgtMax(today),
     externalCareSignalsPromise,
+    fetchMorningMinimum(today),
   ]);
   const data = jmaResult.status === "fulfilled" ? jmaResult.value : null;
   const wbgtMax = wbgtResult.status === "fulfilled" ? wbgtResult.value : null;
   const externalCareSignals = externalCareSignalsResult.status === "fulfilled" ? externalCareSignalsResult.value : null;
 
+  const observedMinimum = observationResult.status === "fulfilled" ? observationResult.value : null;
   if (!data) {
     return {
       weatherInfo: NAGOYA_WEATHER_FALLBACK,
+      observedMinimum,
+      minTemperature: observedMinimum,
       wbgtMax,
       ...(externalCareSignals ?? {}),
     };
   }
 
-  return buildNagoyaWeatherContext(data, today, wbgtMax, externalCareSignals);
+  const context = buildNagoyaWeatherContext(data, today, wbgtMax, externalCareSignals);
+  return { ...context, observedMinimum, minTemperature: observedMinimum ?? context.minTemperature };
 }
 
 export async function getNagoyaWeatherInfo(
@@ -71,28 +77,42 @@ export async function getNagoyaWeatherInfo(
   return (await getNagoyaWeatherContext(today, options)).weatherInfo;
 }
 
-async function fetchJmaForecast() {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), JMA_FORECAST_TIMEOUT_MS);
-
-  try {
-    return await fetch(JMA_AICHI_FORECAST_URL, {
-      cache: "no-store",
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 async function fetchJmaForecastData() {
-  const response = await fetchJmaForecast();
+  const response = await fetch(JMA_AICHI_FORECAST_URL, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(JMA_FORECAST_TIMEOUT_MS),
+  });
 
   if (!response.ok) {
     return null;
   }
 
   return (await response.json()) as JmaForecastResponse;
+}
+
+async function fetchMorningMinimum(today: Date): Promise<number | null> {
+  const date = formatDateKeyInTimeZone(today);
+  // The 06 JST file contains ten-minute reports from 06:00 through 08:50.
+  const start = Date.parse(`${date}T06:00:00+09:00`);
+  const minutes = Math.floor((today.getTime() - start) / 60_000);
+  if (!date || minutes < 0 || minutes >= 180) return null;
+  const day = date.replaceAll("-", "");
+  const response = await fetch(`https://www.jma.go.jp/bosai/amedas/data/point/51106/${day}_06.json`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) return null;
+  const observations = await response.json();
+  // Allow publication lag, but never substitute a future or stale reading.
+  for (let offset = minutes - minutes % 10; offset >= Math.max(0, minutes - 30); offset -= 10) {
+    const hour = 6 + Math.floor(offset / 60);
+    const key = `${day}0${hour}${String(offset % 60).padStart(2, "0")}00`;
+    const minimum = observations[key]?.minTemp;
+    if (Array.isArray(minimum) && minimum[1] === 0 && Number.isFinite(minimum[0])) {
+      return minimum[0];
+    }
+  }
+  return null;
 }
 
 async function fetchNagoyaWbgtMax(today: Date) {
@@ -132,8 +152,10 @@ function buildNagoyaWeatherContext(
   const shortRangeArea = findArea(shortRange?.areas, "51106", "名古屋");
   const weeklyArea = findArea(weekly?.areas, "51106", "名古屋");
   const weatherText = findFirstTextForDate(weatherSeries?.timeDefines, weatherArea?.weathers, today);
+  const daytime = `${formatDateKeyInTimeZone(today)}T09:00:00+09:00`;
+  const highIndex = shortRange?.timeDefines?.indexOf(daytime) ?? -1;
   const maxTemperature =
-    findMaxNumberForDate(shortRange?.timeDefines, shortRangeArea?.temps, today) ??
+    parseNumber(shortRangeArea?.temps?.[highIndex]) ??
     findMaxNumberForDate(weekly?.timeDefines, weeklyArea?.tempsMax, today);
   const temperatureText =
     maxTemperature === null ? NAGOYA_TEMPERATURE_FALLBACK : `予想最高気温は ${maxTemperature}度 です。`;
