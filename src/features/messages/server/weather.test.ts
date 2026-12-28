@@ -21,7 +21,7 @@ describe("getNagoyaWeatherContext", () => {
     const fetchMock = mockForecastFetch(
       createJmaResponse({
         pops: ["60", "70", "40", "20"],
-        temps: ["26", "28", "19", "35"],
+        temps: ["28", "26", "19", "35"],
         tempsMax: ["28", "35"],
         tempsMin: ["3", "1"],
         weatherCode: "212",
@@ -133,7 +133,7 @@ type ForecastOptions = {
 
 function createJmaResponse({
   pops = ["0", "0", "0", "0"],
-  temps = ["26", "28", "19", "35"],
+  temps = ["28", "28", "19", "35"],
   tempsMax = ["28", "35"],
   tempsMin = ["3", "1"],
   weatherCode = "100",

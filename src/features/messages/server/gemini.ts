@@ -133,7 +133,7 @@ export async function generateDailyGreetingMessage({
       recentOpeningKeywords,
       timeOfDayGreeting,
     });
-    const text = await generateCompleteGreeting({
+    const generated = await generateCompleteGreeting({
       apiKey,
       models,
       prompt,
@@ -141,6 +141,7 @@ export async function generateDailyGreetingMessage({
       location,
     });
 
+    const text = includeTemperature(generated, greetingContext.temperature);
     const conflict = findRecentGreetingConflict(text, recentOpeningExamples, recentOpeningKeywords);
 
     if (!conflict) {
@@ -518,6 +519,7 @@ function buildDailyGreetingPrompt({
   location,
   recentOpeningKeywords,
   timeOfDayGreeting,
+  temperature,
   weatherInfo,
 }: {
   calendarEventInfo?: string;
@@ -525,6 +527,7 @@ function buildDailyGreetingPrompt({
   location: string;
   recentOpeningKeywords: string[];
   timeOfDayGreeting: string;
+  temperature: string;
   weatherInfo: string;
 }) {
   const normalizedCalendarEventInfo = calendarEventInfo?.trim();
@@ -561,6 +564,7 @@ ${recentOpeningKeywordsSection}
 10. 漢字を多くせず、ひらがなを多めにして、専門用語は使わないでください。
 11. 天気予報や注意情報に基づき、具体的な行動アドバイスを必ず最後に入れてください。
 12. 解説や前置きは不要です。LINEの本文のみを出力してください。文字数は本文に記載せず、末尾にも付記しないでください。
+${temperature ? `13. 今日の天気を伝えた後、最後の行動アドバイスの前に「${temperature}」をそのまま一度だけ入れてください。他の気温の数値は書かないでください。` : "13. 気温の数値は推測しないでください。"}
 `.trim();
 }
 
@@ -576,6 +580,27 @@ function appendDailyGreetingBirthFlower(text: string, birthFlower: BirthFlower |
   }
 
   return `${text}\n\n今日の誕生花は${birthFlower.flower}、花言葉は${birthFlower.language}です。\n${sourceUrl}`;
+}
+
+function temperaturePhrase(weather?: NagoyaWeatherContext) {
+  const low = weather?.observedMinimum;
+  const high = weather?.maxTemperature;
+  let morning = "";
+  if (low != null) {
+    const degrees = Math.round(Math.abs(low));
+    const value = low < 0 && degrees > 0 ? `−${degrees}` : String(degrees);
+    morning = low < 10 ? `今朝は${value}℃まで冷え込みました。` : `今朝の最低気温は${value}℃でした。`;
+  }
+  return morning + (high == null ? "" : `日中は最高${high}℃の予想です。`);
+}
+
+function includeTemperature(text: string, phrase: string) {
+  if (!phrase || text.includes(phrase)) return text;
+  // Replace a partial or rewritten temperature sentence before inserting verified values.
+  const body = text.replace(/(?:今朝|日中|最高気温|最低気温|気温)[^、。！？!?\n]*[0-9０-９]\s*(?:℃|°C|度)[^、。！？!?\n]*[。！？!?]/gu, "");
+  const lastSentence = body.search(/[^。！？!?]+[。！？!?]$/u);
+  const position = lastSentence > body.indexOf("\n") + 1 ? lastSentence : body.length;
+  return `${body.slice(0, position)}${phrase}${body.slice(position)}`;
 }
 
 async function buildDailyGreetingContext({
@@ -603,6 +628,7 @@ async function buildDailyGreetingContext({
 
   return {
     dateInfo: formatMonthDayInJapan(today),
+    temperature: getTimeOfDayGreeting(today) === TIME_OF_DAY_GREETINGS[0] ? temperaturePhrase(weatherContext) : "",
     infectionNoticeKey,
     weatherInfo: appendSeasonalCareInfo(baseWeatherInfo, notices),
   };
